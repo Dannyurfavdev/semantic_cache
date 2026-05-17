@@ -1,0 +1,127 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Semantic cache dashboard</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f3; color: #1a1a18; padding: 2rem; }
+    h1 { font-size: 20px; font-weight: 500; margin-bottom: 1.5rem; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 2rem; }
+    .metric { background: #fff; border: 0.5px solid rgba(0,0,0,0.1); border-radius: 10px; padding: 1rem 1.25rem; }
+    .metric-label { font-size: 12px; color: #73726c; margin-bottom: 4px; }
+    .metric-value { font-size: 26px; font-weight: 500; }
+    .metric-sub { font-size: 11px; color: #9c9a92; margin-top: 2px; }
+    .card { background: #fff; border: 0.5px solid rgba(0,0,0,0.1); border-radius: 10px; padding: 1.25rem; margin-bottom: 1.5rem; }
+    .card-title { font-size: 13px; font-weight: 500; color: #73726c; margin-bottom: 1rem; }
+    .legend { display: flex; gap: 16px; font-size: 12px; color: #73726c; margin-bottom: 12px; }
+    .legend span { display: flex; align-items: center; gap: 5px; }
+    .legend-dot { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+    table { width: 100%; font-size: 13px; border-collapse: collapse; }
+    th { text-align: left; font-weight: 500; color: #73726c; padding: 0 0 8px; border-bottom: 0.5px solid rgba(0,0,0,0.08); }
+    td { padding: 10px 0; border-bottom: 0.5px solid rgba(0,0,0,0.06); color: #3d3d3a; vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    .badge { font-size: 11px; padding: 2px 8px; border-radius: 6px; font-weight: 500; white-space: nowrap; }
+    .badge-hit  { background: #EAF3DE; color: #3B6D11; }
+    .badge-miss { background: #FCEBEB; color: #A32D2D; }
+    .prompt-cell { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .muted { color: #9c9a92; }
+  </style>
+</head>
+<body>
+
+<h1>Cache dashboard</h1>
+
+<div class="metrics">
+  <div class="metric">
+    <div class="metric-label">Hit rate (24h)</div>
+    <div class="metric-value">{{ hit_rate }}%</div>
+    <div class="metric-sub">of all requests served from cache</div>
+  </div>
+  <div class="metric">
+    <div class="metric-label">Cached entries</div>
+    <div class="metric-value">{{ total_entries }}</div>
+    <div class="metric-sub">stored in Postgres + Redis</div>
+  </div>
+  <div class="metric">
+    <div class="metric-label">Avg latency saved</div>
+    <div class="metric-value">{{ avg_saved }}s</div>
+    <div class="metric-sub">per cache hit vs LLM call</div>
+  </div>
+  <div class="metric">
+    <div class="metric-label">LLM calls saved</div>
+    <div class="metric-value">{{ total_hits_ever }}</div>
+    <div class="metric-sub">total all time</div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-title">Hits vs misses — last 7 days</div>
+  <div class="legend">
+    <span><span class="legend-dot" style="background:#1D9E75"></span>Hits</span>
+    <span><span class="legend-dot" style="background:#D85A30"></span>Misses</span>
+  </div>
+  <div style="position:relative; height:200px;">
+    <canvas id="hitChart" role="img" aria-label="Stacked bar chart of cache hits and misses over the last 7 days">
+      Hits: {{ chart_hits }}. Misses: {{ chart_misses }}.
+    </canvas>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-title">Recent requests</div>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:80px">Status</th>
+        <th>Prompt</th>
+        <th style="width:80px; text-align:right">Latency</th>
+        <th style="width:100px; text-align:right">Time</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for log in recent_logs %}
+      <tr>
+        <td>
+          {% if log.cache_hit %}
+            <span class="badge badge-hit">HIT {{ log.similarity|floatformat:2 }}</span>
+          {% else %}
+            <span class="badge badge-miss">MISS</span>
+          {% endif %}
+        </td>
+        <td class="prompt-cell">{{ log.prompt }}</td>
+        <td style="text-align:right; color:#73726c;">{{ log.latency_ms }}ms</td>
+        <td style="text-align:right; color:#9c9a92;">{{ log.created_at|timesince }} ago</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="4" class="muted" style="text-align:center; padding: 2rem 0;">No requests yet</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<script>
+new Chart(document.getElementById('hitChart'), {
+  type: 'bar',
+  data: {
+    labels: {{ chart_labels|safe }},
+    datasets: [
+      { label: 'Hits',   data: {{ chart_hits|safe }},   backgroundColor: '#1D9E75', borderWidth: 0 },
+      { label: 'Misses', data: {{ chart_misses|safe }}, backgroundColor: '#D85A30', borderWidth: 0 },
+    ]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: { legend: { display: false } },
+    scales: {
+      x: { stacked: true, grid: { display: false }, ticks: { color: '#888780' }, border: { display: false } },
+      y: { stacked: true, grid: { color: 'rgba(136,135,128,0.12)' }, ticks: { color: '#888780' }, border: { display: false } }
+    }
+  }
+});
+</script>
+</body>
+</html>
